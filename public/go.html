@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>nano — Scramjet</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #14161d; color: #e8ecf4; font-family: system-ui, -apple-system, sans-serif; }
+    #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; text-align: center; font-size: 14px; color: rgba(232,236,244,.85); background: #14161d; z-index: 2; }
+    #status[hidden] { display: none; }
+    #frame { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
+  </style>
+  <script>
+    window.__scramjetLoadErrors = [];
+  </script>
+  <script src="/scram/scramjet.js" onerror="window.__scramjetLoadErrors.push('/scram/scramjet.js')"></script>
+  <script src="/controller/controller.api.js" onerror="window.__scramjetLoadErrors.push('/controller/controller.api.js')"></script>
+</head>
+<body>
+  <div id="status">Starting Scramjet…</div>
+  <iframe id="frame" allow="accelerometer *; autoplay *; clipboard-write *; encrypted-media *; gyroscope *; picture-in-picture *; web-share *; fullscreen *" allowfullscreen></iframe>
+  <script type="module">
+    const statusEl = document.getElementById("status");
+    const iframeEl = document.getElementById("frame");
+
+    const params = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const wispUrl = params.get("wisp") || hashParams.get("wisp") || localStorage.getItem("quilt-wisp-url") || "";
+    const targetUrl = params.get("url") || hashParams.get("url") || "";
+
+    if (wispUrl) {
+      try { localStorage.setItem("quilt-wisp-url", wispUrl); } catch {}
+    }
+
+    async function boot() {
+      if (window.__scramjetLoadErrors?.length) {
+        throw new Error("Missing built files: " + window.__scramjetLoadErrors.join(", ") + " (make sure Build Command is 'npm run build')");
+      }
+      if (!wispUrl) {
+        statusEl.textContent = "Missing ?wisp=wss://.../wisp/ URL";
+        return;
+      }
+      if (!("serviceWorker" in navigator)) {
+        statusEl.textContent = "Service Workers are not supported in this context.";
+        return;
+      }
+
+      const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      await navigator.serviceWorker.ready;
+      const serviceworker = reg.active || navigator.serviceWorker.controller;
+      if (!serviceworker) {
+        window.location.reload();
+        return;
+      }
+
+      const libcurlMod = await import("/libcurl/index.mjs");
+      const LibcurlClient = libcurlMod.default || libcurlMod.LibcurlClient;
+      const api = window.$scramjetController;
+      if (!api || !api.Controller) {
+        throw new Error("Scramjet controller global ($scramjetController.Controller) not found.");
+      }
+
+      const controller = new api.Controller({
+        serviceworker,
+        transport: new LibcurlClient({ wisp: wispUrl }),
+        config: {
+          scramjetPath: "/scram/scramjet.js",
+          wasmPath: "/scram/scramjet.wasm",
+          injectPath: "/controller/controller.inject.js"
+        }
+      });
+
+      await controller.wait();
+      const frame = controller.createFrame(iframeEl);
+
+      window.addEventListener("message", (event) => {
+        const msg = event.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "scramjet-go" && msg.url) {
+          statusEl.hidden = true;
+          frame.go(msg.url);
+        } else if (msg.type === "scramjet-back") {
+          try { iframeEl.contentWindow.history.back(); } catch {}
+        } else if (msg.type === "scramjet-forward") {
+          try { iframeEl.contentWindow.history.forward(); } catch {}
+        } else if (msg.type === "scramjet-reload") {
+          try { iframeEl.contentWindow.location.reload(); } catch {}
+        }
+      });
+
+      if (targetUrl) {
+        statusEl.hidden = true;
+        frame.go(targetUrl);
+      } else {
+        statusEl.textContent = "Scramjet ready. Pass ?url=https://example.com";
+      }
+    }
+
+    boot().catch((err) => {
+      statusEl.textContent = "Scramjet error: " + (err?.message || String(err));
+      console.error(err);
+    });
+  </script>
+</body>
+</html>
