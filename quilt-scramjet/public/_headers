@@ -1,8 +1,0 @@
-/*
-  Cross-Origin-Opener-Policy: same-origin
-  Cross-Origin-Embedder-Policy: require-corp
-  Cross-Origin-Resource-Policy: cross-origin
-
-/sw.js
-  Service-Worker-Allowed: /
-  Cache-Control: no-cache
