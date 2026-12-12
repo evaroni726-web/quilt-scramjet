@@ -6,7 +6,7 @@
     "build": "node build.mjs"
   },
   "dependencies": {
-    "@mercuryworkshop/scramjet": "alpha",
+    "@mercuryworkshop/scramjet": "^2.1.0",
     "@mercuryworkshop/scramjet-controller": "latest",
     "@mercuryworkshop/scramjet-utils": "latest",
     "@mercuryworkshop/libcurl-transport": "latest"
