@@ -6,11 +6,15 @@
   <title>nano — Scramjet</title>
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #14161d; color: #e8ecf4; font-family: system-ui, -apple-system, sans-serif; }
-    #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; color: rgba(232,236,244,.8); background: #14161d; z-index: 2; }
+    #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; text-align: center; font-size: 14px; color: rgba(232,236,244,.85); background: #14161d; z-index: 2; }
     #status[hidden] { display: none; }
     #frame { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
   </style>
-  <script src="/controller/controller.api.js"></script>
+  <script>
+    window.__scramjetLoadErrors = [];
+  </script>
+  <script src="/scram/scramjet.js" onerror="window.__scramjetLoadErrors.push('/scram/scramjet.js')"></script>
+  <script src="/controller/controller.api.js" onerror="window.__scramjetLoadErrors.push('/controller/controller.api.js')"></script>
 </head>
 <body>
   <div id="status">Starting Scramjet…</div>
@@ -19,16 +23,33 @@
     const statusEl = document.getElementById("status");
     const iframeEl = document.getElementById("frame");
 
+    function decodeBase64Url(str) {
+      if (!str) return "";
+      try {
+        const norm = str.replace(/-/g, "+").replace(/_/g, "/");
+        const pad = norm.length % 4 ? "=".repeat(4 - (norm.length % 4)) : "";
+        const bin = atob(norm + pad);
+        const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+        return new TextDecoder().decode(bytes);
+      } catch {
+        return "";
+      }
+    }
+
     const params = new URLSearchParams(window.location.search);
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const wispUrl = params.get("wisp") || hashParams.get("wisp") || localStorage.getItem("quilt-wisp-url") || "";
-    const targetUrl = params.get("url") || hashParams.get("url") || "";
+    const encodedTarget = params.get("u") || hashParams.get("u") || "";
+    const targetUrl = (encodedTarget ? decodeBase64Url(encodedTarget) : "") || params.get("url") || hashParams.get("url") || "";
 
     if (wispUrl) {
       try { localStorage.setItem("quilt-wisp-url", wispUrl); } catch {}
     }
 
     async function boot() {
+      if (window.__scramjetLoadErrors?.length) {
+        throw new Error("Missing built files: " + window.__scramjetLoadErrors.join(", ") + " (make sure Build Command is 'npm run build')");
+      }
       if (!wispUrl) {
         statusEl.textContent = "Missing ?wisp=wss://.../wisp/ URL";
         return;
@@ -50,7 +71,7 @@
       const LibcurlClient = libcurlMod.default || libcurlMod.LibcurlClient;
       const api = window.$scramjetController;
       if (!api || !api.Controller) {
-        throw new Error("Scramjet controller failed to load.");
+        throw new Error("Scramjet controller global ($scramjetController.Controller) not found.");
       }
 
       const controller = new api.Controller({
@@ -59,7 +80,28 @@
         config: {
           scramjetPath: "/scram/scramjet.js",
           wasmPath: "/scram/scramjet.wasm",
-          injectPath: "/controller/controller.inject.js"
+          injectPath: "/controller/controller.inject.js",
+          codec: {
+            encode: (url) => {
+              if (!url) return url;
+              let out = "";
+              for (let i = 0; i < url.length; i++) {
+                const c = url.charCodeAt(i);
+                out += String.fromCharCode(c < 128 ? c ^ 2 : c);
+              }
+              return encodeURIComponent(out);
+            },
+            decode: (url) => {
+              if (!url) return url;
+              const raw = decodeURIComponent(url);
+              let out = "";
+              for (let i = 0; i < raw.length; i++) {
+                const c = raw.charCodeAt(i);
+                out += String.fromCharCode(c < 128 ? c ^ 2 : c);
+              }
+              return out;
+            }
+          }
         }
       });
 
@@ -69,9 +111,13 @@
       window.addEventListener("message", (event) => {
         const msg = event.data;
         if (!msg || typeof msg !== "object") return;
-        if (msg.type === "scramjet-go" && msg.url) {
-          statusEl.hidden = true;
-          frame.go(msg.url);
+        if (msg.type === "scramjet-go" && (msg.url || msg.u)) {
+          const dest = msg.u ? decodeBase64Url(msg.u) : msg.url;
+          if (dest) {
+            statusEl.hidden = true;
+            frame.go(dest);
+            try { window.parent?.postMessage({ type: "scramjet-ack" }, "*"); } catch {}
+          }
         } else if (msg.type === "scramjet-back") {
           try { iframeEl.contentWindow.history.back(); } catch {}
         } else if (msg.type === "scramjet-forward") {
@@ -85,8 +131,9 @@
         statusEl.hidden = true;
         frame.go(targetUrl);
       } else {
-        statusEl.textContent = "Scramjet ready. Pass ?url=https://example.com";
+        statusEl.textContent = "Scramjet ready.";
       }
+      try { window.parent?.postMessage({ type: "scramjet-ready", navigated: Boolean(targetUrl) }, "*"); } catch {}
     }
 
     boot().catch((err) => {
