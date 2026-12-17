@@ -125,6 +125,113 @@
           try { iframeEl.contentWindow.history.forward(); } catch {}
         } else if (msg.type === "scramjet-reload") {
           try { iframeEl.contentWindow.location.reload(); } catch {}
+        } else if (msg.type === "scramjet-agent") {
+          const reqId = msg.reqId;
+          const reply = (payload) => {
+            try { window.parent?.postMessage({ type: "scramjet-agent-res", reqId, ...payload }, "*"); } catch {}
+          };
+          try {
+            const doc = iframeEl.contentDocument;
+            const win = iframeEl.contentWindow;
+            if (!doc || !win) return reply({ ok: false, error: "Page not ready yet" });
+
+            const isVisible = (el) => {
+              const r = el.getBoundingClientRect();
+              if (r.width < 2 || r.height < 2) return false;
+              const cs = win.getComputedStyle(el);
+              return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+            };
+
+            const collectInteractive = () => {
+              const sel = 'a[href],button,input:not([type="hidden"]),textarea,select,[role="button"],[role="link"],[role="textbox"],[contenteditable="true"]';
+              const nodes = [...doc.querySelectorAll(sel)].filter(isVisible).slice(0, 50);
+              return nodes.map((el, idx) => {
+                const id = String(idx + 1);
+                el.setAttribute("data-aster-id", id);
+                const label = (
+                  el.getAttribute("aria-label") ||
+                  el.innerText ||
+                  el.value ||
+                  el.getAttribute("placeholder") ||
+                  el.getAttribute("title") ||
+                  el.getAttribute("name") ||
+                  ""
+                ).replace(/\s+/g, " ").trim().slice(0, 64);
+                return {
+                  id,
+                  tag: el.tagName.toLowerCase(),
+                  type: el.getAttribute("type") || "",
+                  text: label,
+                  placeholder: (el.getAttribute("placeholder") || "").slice(0, 48)
+                };
+              });
+            };
+
+            const findEl = (target) => {
+              if (target == null) return null;
+              const t = String(target).trim();
+              let el = doc.querySelector(`[data-aster-id="${CSS.escape(t)}"]`);
+              if (el) return el;
+              const items = collectInteractive();
+              el = doc.querySelector(`[data-aster-id="${CSS.escape(t)}"]`);
+              if (el) return el;
+              const low = t.toLowerCase();
+              const match = items.find(x => (x.text || "").toLowerCase().includes(low) || (x.placeholder || "").toLowerCase().includes(low));
+              if (match) return doc.querySelector(`[data-aster-id="${match.id}"]`);
+              return null;
+            };
+
+            if (msg.action === "read") {
+              const elements = collectInteractive();
+              const bodyText = (doc.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 2200);
+              reply({ ok: true, title: doc.title || "", url: win.location?.href || "", text: bodyText, elements });
+            } else if (msg.action === "click") {
+              const el = findEl(msg.target);
+              if (!el) return reply({ ok: false, error: `Element "${msg.target}" not found` });
+              el.scrollIntoView({ behavior: "smooth", block: "center" });
+              el.focus?.();
+              el.click();
+              const label = (el.innerText || el.getAttribute("aria-label") || el.tagName).replace(/\s+/g, " ").trim().slice(0, 48);
+              reply({ ok: true, detail: `Clicked "${label}"` });
+            } else if (msg.action === "type") {
+              const el = findEl(msg.target) || doc.querySelector('input[type="search"],input[type="text"],input:not([type]),textarea');
+              if (!el) return reply({ ok: false, error: `Input "${msg.target}" not found` });
+              el.scrollIntoView({ behavior: "smooth", block: "center" });
+              el.focus?.();
+              const val = String(msg.value ?? "");
+              if (el.isContentEditable) {
+                el.textContent = val;
+              } else {
+                const proto = el.tagName === "TEXTAREA" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+                if (setter) setter.call(el, val);
+                else el.value = val;
+              }
+              el.dispatchEvent(new win.Event("input", { bubbles: true }));
+              el.dispatchEvent(new win.Event("change", { bubbles: true }));
+              if (msg.submit) {
+                el.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+                el.dispatchEvent(new win.KeyboardEvent("keypress", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+                el.dispatchEvent(new win.KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+                if (el.form) {
+                  try { el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); } catch {}
+                }
+              }
+              reply({ ok: true, detail: `Typed "${val}"${msg.submit ? " and submitted" : ""}` });
+            } else if (msg.action === "scroll") {
+              const dir = String(msg.direction || "down").toLowerCase();
+              const amt = Math.round(win.innerHeight * 0.75) || 500;
+              if (dir === "top") win.scrollTo({ top: 0, behavior: "smooth" });
+              else if (dir === "bottom") win.scrollTo({ top: doc.body.scrollHeight, behavior: "smooth" });
+              else if (dir === "up") win.scrollBy({ top: -amt, behavior: "smooth" });
+              else win.scrollBy({ top: amt, behavior: "smooth" });
+              reply({ ok: true, detail: `Scrolled ${dir}` });
+            } else {
+              reply({ ok: false, error: "Unknown action: " + msg.action });
+            }
+          } catch (err) {
+            reply({ ok: false, error: err?.message || String(err) });
+          }
         }
       });
 
